@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <title>⚙️ 管理者中控台 - 自動排班大腦</title>
+    <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+    <style>
+        body { font-family: Arial, sans-serif; background: #0f172a; padding: 30px; color: #f1f5f9; }
+        .panel { max-width: 1400px; margin: 0 auto; background: #1e293b; padding: 30px; border-radius: 12px; }
+        h2 { color: #38bdf8; margin-top:0; border-left:6px solid #38bdf8; padding-left:12px; }
+        .ctrl-box { background: #334155; padding: 20px; border-radius: 8px; margin-bottom: 25px; }
+        button { padding: 12px 20px; font-size: 14px; border-radius: 6px; border: none; cursor: pointer; font-weight: bold; margin-right: 10px; }
+        .btn-prime { background: #38bdf8; color: #0f172a; }
+        .btn-excel { background: #10b981; color: white; display: none; }
+        
+        /* 看板表格 */
+        .table-wrapper { overflow-x: auto; margin-top: 25px; background: #0f172a; padding: 15px; border-radius: 8px; }
+        table { width: 100%; border-collapse: collapse; font-size: 12px; text-align: center; color: #cbd5e1; }
+        th, td { border: 1px solid #334155; padding: 8px; min-width: 65px; }
+        th { background: #1e293b; color: #38bdf8; font-weight: bold; }
+        th.weekend-th { color: #f43f5e; background: #2d1b2e; } /* 假日欄位標頭加深醒目 */
+        td.td-name { background: #1e293b; font-weight: bold; position: sticky; left:0; color:#fff; }
+        .shift-早班 { background: #0c4a6e; color: #7dd3fc; font-weight: bold; }
+        .shift-晚班 { background: #78350f; color: #fde68a; font-weight: bold; }
+        .shift-休假 { background: #334155; color: #94a3b8; }
+        
+        /* 📊 統計列樣式 */
+        tfoot tr { font-weight: bold; }
+        .stat-label { background: #1e293b; color: #f8fafc; text-align: right; position: sticky; left: 0; }
+        .stat-early { background: #0284c7; color: #ffffff; }
+        .stat-late { background: #d97706; color: #ffffff; }
+
+        /* 🚨 警示區塊樣式 */
+        .warning-panel { margin-top: 30px; background: #2d1a22; border: 2px solid #f43f5e; padding: 20px; border-radius: 8px; display: none; }
+        .warning-title { color: #f43f5e; font-size: 18px; font-weight: bold; margin-top: 0; margin-bottom: 15px; display: flex; align-items: center; }
+        .warning-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+        .warning-item { background: #3f1e29; border: 1px solid #f43f5e; padding: 12px; border-radius: 6px; font-size: 13px; color: #fda4af; }
+        .success-panel { margin-top: 30px; background: #142e24; border: 2px solid #10b981; padding: 15px; border-radius: 8px; color: #a7f3d0; font-weight: bold; display: none; }
+    </style>
+</head>
+<body>
+
+<div class="panel">
+    <h2>⚙️ 管理者中控台 (2026年7月班表作業)</h2>
+    
+    <div class="ctrl-box">
+        <span style="font-size:16px; margin-right:20px;">🗓️ 目標月份：<b>2026 年 7 月</b></span>
+        <button class="btn-prime" onclick="runAutoSchedule()">🧠 執行平準化自動排班</button>
+        <button class="btn-excel" id="excel-btn" onclick="exportExcel()">📊 匯出班表 Excel (.xlsx)</button>
+    </div>
+
+    <h3>📊 最終排班即時大畫布看板</h3>
+    <div class="table-wrapper">
+        <table id="result-table">
+            <thead>
+                <tr id="th-day-row"><th>等待排班大腦運算...</th></tr>
+                <tr id="th-week-row"></tr>
+            </thead>
+            <tbody id="tb-rows"></tbody>
+            <tfoot id="tf-rows"></tfoot>
+        </table>
+    </div>
+
+    <div class="warning-panel" id="warning-section">
+        <div class="warning-title">⚠️ 🚨 注意：以下日期師傅排休過多，導致人力不足！</div>
+        <div class="warning-grid" id="warning-list"></div>
+    </div>
+    
+    <div class="success-panel" id="success-section">
+        🎉 檢查完畢：本月每日早/晚班皆補滿符合最低編制目標，人力充沛！
+    </div>
+</div>
+
+<script>
+    let masters = [], schedule = {}, shortages = [];
+    const YEAR = 2026, MONTH = 7;
+
+    async function loadData() {
+        const res = await fetch('/api/admin-init');
+        const data = await res.json();
+        masters = data.masters;
+        schedule = data.finalSchedule;
+        shortages = data.shortages || [];
+        if(Object.keys(schedule).length > 0) renderTable();
+    }
+
+    async function runAutoSchedule() {
+        const res = await fetch('/api/auto-assign', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ year: YEAR, month: MONTH })
+        });
+        const data = await res.json();
+        schedule = data.finalSchedule;
+        shortages = data.shortages;
+        alert("✨ 自動排班精算完成！");
+        renderTable();
+    }
+
+    function renderTable() {
+        const thDayRow = document.getElementById('th-day-row');
+        const thWeekRow = document.getElementById('th-week-row');
+        const tbRows = document.getElementById('tb-rows');
+        const tfRows = document.getElementById('tf-rows');
+        const dates = Object.keys(schedule).sort();
+        
+        // 1. 畫雙層表頭（第一行日期、第二行星期）
+        thDayRow.innerHTML = `<th rowspan="2">師傅名單</th>`;
+        thWeekRow.innerHTML = "";
+        
+        dates.forEach(d => {
+            const dayNum = parseInt(d.substring(8));
+            const dayOfWeek = new Date(YEAR, MONTH - 1, dayNum).getDay();
+            const weekName = ["日", "一", "二", "三", "四", "五", "六"][dayOfWeek];
+            const isWeekend = (dayOfWeek === 0 || dayOfWeek === 6);
+            const cls = isWeekend ? 'class="weekend-th"' : '';
+
+            thDayRow.innerHTML += `<th ${cls}>${dayNum}日</th>`;
+            thWeekRow.innerHTML += `<th ${cls}>${weekName}</th>`;
+        });
+        thDayRow.innerHTML += `<th rowspan="2">休假天數</th>`;
+        
+        // 2. 畫內文與每日統計初始化
+        tbRows.innerHTML = "";
+        let dailyEarlyCount = {};
+        let dailyLateCount = {};
+        dates.forEach(d => {
+            dailyEarlyCount[d] = 0;
+            dailyLateCount[d] = 0;
+        });
+
+        masters.forEach(m => {
+            let rowHtml = `<tr><td class="td-name">${m.name} <small style="opacity:0.6">(${m.defaultShift[0]})</small></td>`;
+            let offCount = 0;
+            dates.forEach(d => {
+                const s = schedule[d][m.id] || "休假";
+                if(s === "早班") dailyEarlyCount[d]++;
+                if(s === "晚班") dailyLateCount[d]++;
+                if(s === "休假") offCount++;
+                rowHtml += `<td class="shift-${s}">${s}</td>`;
+            });
+            rowHtml += `<td style="background:#1e293b; font-weight:bold; color:#f43f5e;">共休${offCount}天</td></tr>`;
+            tbRows.innerHTML += rowHtml;
+        });
+
+        // 3. 畫頁尾（每日早/晚班人數統計）
+        let earlyRowHtml = `<tr><td class="stat-label">☀️ 早班總人數</td>`;
+        let lateRowHtml = `<tr><td class="stat-label">🌙 晚班總人數</td>`;
+        
+        dates.forEach(d => {
+            earlyRowHtml += `<td class="stat-early">${dailyEarlyCount[d]} 人</td>`;
+            lateRowHtml += `<td class="stat-late">${dailyLateCount[d]} 人</td>`;
+        });
+        
+        earlyRowHtml += `<td style="background:#1e293b;">-</td></tr>`;
+        lateRowHtml += `<td style="background:#1e293b;">-</td></tr>`;
+        tfRows.innerHTML = earlyRowHtml + lateRowHtml;
+
+        // 4. 渲染下方警示面板
+        const warnSection = document.getElementById('warning-section');
+        const successSection = document.getElementById('success-section');
+        const warnList = document.getElementById('warning-list');
+        
+        if (shortages.length > 0) {
+            warnSection.style.display = 'block';
+            successSection.style.display = 'none';
+            warnList.innerHTML = shortages.map(item => `
+                <div class="warning-item">
+                    <b>📅 ${item.date}</b><br>
+                    ❌ <span style="color:#fff; background:#e11d48; padding:1px 4px; border-radius:3px;">${item.shift}</span> 人手不足！<br>
+                    目標編制：${item.required} 人<br>
+                    實際可上：<span style="font-weight:bold; color:#fff;">${item.actual}</span> 人<br>
+                    ⚠️ <b>尚缺：${item.missing} 人</b>
+                </div>
+            `).join('');
+        } else {
+            warnSection.style.display = 'none';
+            successSection.style.display = 'block';
+        }
+
+        document.getElementById('excel-btn').style.display = 'inline-block';
+    }
+
+    // 📊 匯出 Excel：符號轉換 (早班->○, 晚班->✓) 並保留統計列
+    function exportExcel() {
+        const dates = Object.keys(schedule).sort();
+        let excelData = [];
+
+        // 1. 表頭（日期列 & 星期列）
+        let headerDate = ["師傅名單 \\ 日期"];
+        let headerWeek = [""];
+        dates.forEach(d => {
+            const dayNum = parseInt(d.substring(8));
+            const dayOfWeek = new Date(YEAR, MONTH - 1, dayNum).getDay();
+            const weekName = ["日", "一", "二", "三", "四", "五", "六"][dayOfWeek];
+            headerDate.push(`${dayNum}日`);
+            headerWeek.push(`(${weekName})`);
+        });
+        headerDate.push("休假天數");
+        headerWeek.push("");
+        
+        excelData.push(headerDate);
+        excelData.push(headerWeek);
+
+        // 2. 師傅班表列 (文字轉換：早班 -> ○, 晚班 -> ✓, 休假 -> 空白或休)
+        let dailyEarlyCount = {};
+        let dailyLateCount = {};
+        dates.forEach(d => {
+            dailyEarlyCount[d] = 0;
+            dailyLateCount[d] = 0;
+        });
+
+        masters.forEach(m => {
+            let row = [`${m.name} (${m.defaultShift[0]})`];
+            let offCount = 0;
+            
+            dates.forEach(d => {
+                const s = schedule[d][m.id] || "休假";
+                if (s === "早班") {
+                    row.push("○");
+                    dailyEarlyCount[d]++;
+                } else if (s === "晚班") {
+                    row.push("✓");
+                    dailyLateCount[d]++;
+                } else {
+                    row.push(""); // 休假保持留白，印刷列印最清晰
+                    offCount++;
+                }
+            });
+            
+            row.push(`共休${offCount}天`);
+            excelData.push(row);
+        });
+
+        // 3. 人數統計列
+        let earlyStatRow = ["☀️ 早班總人數"];
+        let lateStatRow = ["🌙 晚班總人數"];
+        
+        dates.forEach(d => {
+            earlyStatRow.push(`${dailyEarlyCount[d]} 人`);
+            lateStatRow.push(`${dailyLateCount[d]} 人`);
+        });
+        
+        earlyStatRow.push("");
+        lateStatRow.push("");
+
+        excelData.push(earlyStatRow);
+        excelData.push(lateStatRow);
+
+        // 4. 建立並下載 工作表 (Worksheet)
+        const ws = XLSX.utils.aoa_to_sheet(excelData);
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, ws, "2026年7月班表");
+        
+        XLSX.writeFile(wb, `按摩店_2026年7月_自動班表.xlsx`);
+    }
+
+    loadData();
+</script>
+</body>
+</html>
