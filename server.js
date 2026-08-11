@@ -167,3 +167,6 @@ app.get('/api/public-masters', (req, res) => {
 app.listen(PORT, () => {
     console.log(`🚀 系統啟動成功！Port: ${PORT}`);
 });
+app.get('/', (req, res) => {
+    res.redirect('/shi-fu.html');
+});
